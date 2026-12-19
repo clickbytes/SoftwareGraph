@@ -95,7 +95,12 @@ def exercise(dll, source, root):
         check(expected)
         added.unlink()
         check("CURRENT")
-    source_file = root / "src/AL.Runtime/Program.cs"
+    # Use the recorded project path for both the original and grouped AL layout.
+    candidates = [item["path"] for item in manifest["inputs"]
+                  if item["path"].startswith("src/") and item["path"].endswith("/AL.Runtime/Program.cs")]
+    require(len(candidates) == 1, "Expected one runtime entry point")
+    path = candidates[0]
+    source_file = root / path
     staged = source_file.with_suffix(".held")
     source_file.rename(staged)
     check("MISSING")
@@ -103,7 +108,6 @@ def exercise(dll, source, root):
     check("CURRENT")
 
     if recursive:
-        path = "src/AL.Runtime/Program.cs"
         claim = ["worker", "0", "120", "--writes"]
         invoke("reserve", "AL/task/a", *claim, path)
         result = invoke("reserve", "AL/task/b", *claim, path.upper(), code=3)
