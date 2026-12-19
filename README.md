@@ -1,6 +1,12 @@
-# SoftwareGraph — lokalne przekazanie zadania
+# SoftwareGraph
 
-Wymagany .NET 10. Polecenia poniżej zakładają PowerShell 7 z katalogu AL. Zestaw testowy wymaga Pythona 3.10+ oraz Windows x64. [Instrukcja całego zestawu](../../docs/evidence/IT-0008/sg/results.md) podaje dodatkowe narzędzia. Do testów samego przekazania nie jest potrzebny CodeGraph.
+SoftwareGraph records a task brief and the files that support it. A new contributor or agent can check whether the files still match the handoff before resuming work. The CLI reports changed or missing inputs and hides stale instructions.
+
+[AL’s Terminal](https://github.com/clickbytes/AL) uses SoftwareGraph as a submodule at `tools/SoftwareGraph`. The examples below use PowerShell 7 from the AL root. For a standalone checkout, build with `dotnet build SoftwareGraph.csproj -c Release` and use the target project as `ROOT`.
+
+## Build and test
+
+Use .NET SDK 10. The test suite requires Python 3.10 or later on Windows x64. See the [full suite prerequisites](https://github.com/clickbytes/AL/blob/main/docs/evidence/IT-0008/sg/results.md) for additional tools. Handoff tests run without CodeGraph.
 
 ~~~powershell
 rtk proxy dotnet build tools/SoftwareGraph -c Release --artifacts-path "$env:TEMP/AL-SG04B"
@@ -11,62 +17,71 @@ rtk proxy python -X utf8 tools/SoftwareGraph/verify_snapshot.py $cli -v
 rtk proxy python -X utf8 tools/SoftwareGraph/verify_recursive.py $cli -v
 ~~~
 
-## Koordynacja
+## Coordinate work
 
-[Rezerwacje zadania](Reservations/README.md) weryfikują właściciela, wersję, termin i skrót wyniku. Oddzielny magazyn pozostaje niezależny od aktualności przekazania. Dwa różne zadania wciąż mogą zmieniać ten sam plik. Przed delegowaniem rozdziel zakres zapisu, a po otrzymaniu wyników zweryfikuj dowody.
+[Task reservations](Reservations/README.md) check the owner, revision, expiration and result hash. Their store is independent of handoff freshness. Declare which files each task will modify so that the reservation system can detect overlapping writes. Review the evidence when the work comes back.
 
-## Przygotowanie
+## Prepare a handoff
 
-Wybierz osobny katalog magazynu pod katalogiem projektu. Przekazuj go jako `STORE`. Argumenty ścieżek poleceń są bezwzględne lub liczone od katalogu procesu. Wewnątrz manifestu ścieżki są względne do `ROOT`, z ukośnikiem POSIX. Wskaż oryginalne pliki, bez linków, pustych segmentów lub przejść do rodzica. Magazyn nie może zawierać wejść.
+Choose a separate directory under the project root for `STORE`. Keep inputs outside the store. Use the project root as the working directory. Pass manifest paths relative to that root, using forward slashes. Paths inside a manifest use forward slashes and are relative to `ROOT`. Use the original files and avoid links, empty path segments and parent traversal.
 
-Manifest JSON wersji 1 ma dokładnie pięć pól.
+A version 1 JSON manifest has exactly five fields.
 
-| Pole | Treść |
+| Field | Value |
 |---|---|
-| schema | 1 dla pierwotnego manifestu, 2 dla snapshot |
-| iteration | Identyfikator IT-0008 lub z jedną wielką literą na końcu, np. IT-0008B |
-| task | Identyfikator w formie `AL/task/R00-session` |
-| note | Ścieżka do notatki UTF-8, najwyżej 256 KiB |
-| inputs | Tablica obiektów z niepowtarzającym się `path` i polem `sha256` zawierającym 64 małe cyfry szesnastkowe |
+| `schema` | 1 for the original format, 2 for a generated snapshot |
+| `iteration` | An ID such as `IT-0008`, optionally followed by one uppercase letter as in `IT-0008B` |
+| `task` | A task ID such as `AL/task/R00-session` |
+| `note` | Path to a UTF-8 brief of up to 256 KiB |
+| `inputs` | An array of objects with a unique `path` and a `sha256` value of 64 lowercase hexadecimal digits |
 
-Manifest do 1 MiB. Oblicz skróty z bajtów na dysku, bez zmiany końców linii. W wersji 1 uwzględnij START.MD, notatkę, stosowane dowody oraz wszystkie bezpośrednie pliki .cs i .csproj z `spikes/AL.PtyProbe/`, jeśli katalog istnieje. Każdy autor powinien przygotować własną notatkę i manifest pod nowymi nazwami. Współdzielone wejścia nie są zamrażane w magazynie.
+The manifest must fit in 1 MiB. Hash the bytes on disk with their original line endings. For version 1, include `START.MD`, the brief, the supporting evidence and all immediate `.cs` and `.csproj` files in `spikes/AL.PtyProbe/` if that directory exists. Each author should use new filenames for the brief and manifest. Shared inputs remain live in the workspace.
 
-## Polecenia
+## Commands
 
 ~~~text
 resume ROOT MANIFEST
-publish ROOT STORE MANIFEST EXPECTED
+snapshot ROOT SPEC
+preview ROOT STORE MANIFEST EXPECTED
+publish ROOT STORE MANIFEST EXPECTED [MANIFEST_SHA256]
 handoff ROOT STORE
 handoff ROOT STORE VERSION
 ~~~
 
-- `resume` porównuje pliki z pojedynczym manifestem. Nie rozstrzyga, który autor opublikował ostatni.
-- `publish` jest jedyną operacją zapisującą w tej grupie. Przy pierwszej publikacji podaj `none`. Dla następnej użyj `version` otrzymanej przy odczycie, **sprzed** przygotowania zmian. Sprawdź `PUBLISHED`, zachowaj zwróconą wersję. Po konflikcie odczytaj nowe przekazanie i uzgodnij zmiany przed ponowną publikacją. Nie zastępuj automatycznie oczekiwanej wersji nową.
-- `handoff` bez wersji odczytuje aktualny wskaźnik. Z pełnym identyfikatorem wersji odczytuje konkretny opublikowany zapis. `selection` opisuje pozycję w historii, `inputStatus` porównanie plików z dyskiem. Przy rozbieżności lub brakach zamiast `brief` otrzymasz listę różnic. `CURRENT` nie nadaje statusu akceptacji zadaniu.
+- `resume` compares files with one manifest. It cannot tell which author published last.
+- `snapshot` generates a version 2 manifest from a scope specification. `preview` compares a candidate with its expected predecessor.
+- `publish` is the only command in this group that writes to the store. Use `none` for the first publication. For later publications, use the version read **before** preparing changes. Check for `PUBLISHED` and retain the returned version. If a conflict occurs, read the new handoff and reconcile changes before trying again. Never replace the expected version automatically.
+- `handoff` reads the current pointer by default. Supply a full version ID to read a specific published record. The `selection` field identifies its position in history. The `inputStatus` field reports whether the files match. Changed or missing files produce a list of differences in place of `brief`. Task acceptance is a separate decision from `CURRENT`.
 
-| Kod wyjścia aplikacji | Wynik |
+| Exit code | Meaning |
 |---|---|
-| 0 | PUBLISHED, CURRENT albo HISTORICAL przy zgodnych plikach |
-| 1 | Uszkodzone dane lub archiwum, niedozwolona ścieżka albo błąd operacji |
-| 2 | Błędne argumenty |
-| 3 | STALE, MISSING, NO_POINTER lub NOT_PUBLISHED |
-| 4 | CONFLICT, z oczekiwaną i zastaną wersją |
+| 0 | PUBLISHED, CURRENT or HISTORICAL with matching files |
+| 1 | Invalid data, corrupt archive, disallowed path or operation failure |
+| 2 | Invalid arguments |
+| 3 | STALE, MISSING, NO_POINTER or NOT_PUBLISHED |
+| 4 | CONFLICT with expected and actual versions, or CANDIDATE_CHANGED |
 
-Odczyt i publikacja zwracają JSON na stdout. Przy błędach 1 i 2 diagnostyka trafia na stderr. Narzędzie uruchamiające proces może zmieniać niezerowe kody wyjścia. Testy odczytują je bezpośrednio.
+Read and publish operations return JSON on stdout. Codes 1 and 2 send diagnostics to stderr. Wrappers can change nonzero exit codes. The tests read the native process exit code directly.
 
-## Magazyn i granice gwarancji
+## Storage and recovery
 
-`current.json` zawiera `version`, `manifestSha256` i `previous` (dla pierwszego wpisu null). Wersja jest skrótem SHA-256 bajtów ASCII ciągu `SG04/1\n<manifestSha256>\n<previous lub none>\n`, gdzie \n oznacza LF. Pozwala rozróżnić kolejne publikacje tego samego manifestu. Archiwa `<version>.json` zawierają te same metadane oraz dokładne bajty manifestu i notatki w Base64. Chroń magazyn tak jak treść notatek. Nie ma podpisu ani szyfrowania.
+`current.json` contains `version`, `manifestSha256` and `previous`. The first record has a null predecessor. The version is the SHA-256 digest of the ASCII bytes of `SG04/1\n<manifestSha256>\n<previous or none>\n`, where each `\n` represents LF. Including the predecessor distinguishes successive publications of the same manifest.
 
-Proces trzyma wyłączny uchwyt `writer.lock` od sprawdzenia poprzednika przez zapis aż do podmiany wskaźnika. Sam plik może pozostać po zamknięciu uchwytu. Zapis tymczasowy w tym samym katalogu, Flush(true), następnie zmiana nazwy. Archiwum powstaje bez nadpisywania. Wskaźnik jest podmieniany jako ostatni. Odczyt idzie po łańcuchu, nie wybiera najnowszego pliku z katalogu. Po przerwaniu mogą zostać nieopublikowane archiwa i pliki .tmp. Ponowienie tego samego zapisu sprawdza istniejące archiwum przed użyciem. Przy utracie wskaźnika w magazynie z wieloma wersjami odtwórz go z zaufanej kopii. Narzędzie nie zgaduje ostatniego zatwierdzenia.
+Each `<version>.json` archive stores the same metadata and the exact manifest and brief bytes in Base64. Protect the store as carefully as the notes. Records are unsigned and unencrypted.
 
-Zakres to współpracujące procesy w lokalnym katalogu na Windows, stabilne ścieżki i budowa bez symbolu testowego HANDOFF_CRASH_TEST. Przerwanie procesu nie jest testem zaniku zasilania ani awarii dysku. Osoba kontrolująca magazyn może zastąpić cały łańcuch. Kontrole ścieżek nie zabezpieczają przed równoczesną wrogą podmianą katalogu. Atomowa jest publikacja wskaźnika, a nie odczyt zestawu plików wejściowych. Przy zmianach w trakcie pracy ponownie odczytaj przekazanie.
+A writer holds an exclusive handle on `writer.lock` from the predecessor check through pointer replacement. The file may remain after the handle closes. The writer creates a temporary file in the same directory, calls `Flush(true)` and renames the file. It creates the archive without overwriting an existing one and replaces the pointer last.
 
-## Zakres wielu katalogów
+Readers follow the published chain. File timestamps do not determine the current version. An interrupted writer may leave unpublished archives and `.tmp` files. Retrying the same publication verifies any existing archive before reuse. If a store with several versions loses its pointer, restore the pointer from a trusted backup.
 
-Polecenie `snapshot ROOT SPEC` zwraca na stdout manifest v2. Nie publikuje go. [Rzeczywisty opis AL](../../docs/evidence/IT-0008C/handoff/interim.scope.json) obejmuje C#, testy Python, raporty i dokumentację. Krótszy przykład poniżej wymaga odpowiednich plików pod ROOT.
+### Guarantees and limits
 
-```json
+The design assumes cooperating processes, stable paths on a local Windows filesystem and a build without `HANDOFF_CRASH_TEST`. A process interruption test does not simulate power loss or disk failure. Anyone controlling the store can replace the chain. Path checks cannot prevent a hostile concurrent directory swap. Pointer replacement is atomic, but reading all workspace inputs takes time. Read the handoff again if files change during review.
+
+## Track multiple directories
+
+`snapshot ROOT SPEC` writes a version 2 manifest to stdout without publishing it. The [AL scope example](https://github.com/clickbytes/AL/blob/main/docs/evidence/IT-0008C/handoff/interim.scope.json) includes C#, Python tests, reports and documentation. This smaller example assumes the listed files exist under `ROOT`.
+
+~~~json
 {
   "schema": 1,
   "iteration": "IT-0008C",
@@ -78,40 +93,52 @@ Polecenie `snapshot ROOT SPEC` zwraca na stdout manifest v2. Nie publikuje go. [
     {"folder":"spikes/AL.PtyProbe","extensions":[".cs",".csproj"]}
   ]
 }
-```
+~~~
 
-W opisie `schema` oznacza wersję formatu opisu. W manifeście 2 pole `spec` wskazuje opis, a `watch` powtarza zakres. Każdy watch wybiera rozszerzenia bez rozróżniania wielkości liter. Bez `recursive` (albo przy `false`) wybór obejmuje tylko bezpośrednie pliki; `recursive: true` włącza nowe podkatalogi. W obu trybach pomijane są katalogi `bin` i `obj` na każdym poziomie. Katalog watch musi istnieć i zawierać co najmniej jeden pasujący plik przy snapshot. Przy resume usunięty katalog zgłasza brak plików wejściowych, a nowy pasujący plik poza znanym zestawem daje `STALE` z różnicą `added`. Katalogi będące linkami/reparse points są odrzucane przed wejściem, również przy resume; pliki z wieloma twardymi linkami są odrzucane przez kontrolę otwarcia. Nie należy kierować watch na drzewa, których zawartość może być zmieniana równolegle z odczytem. Automatycznie uwzględniane są sam opis, START.MD i niepusta notatka UTF-8. `include` to lista dalszych jawnych ścieżek, może być pusta. Każdy plik ma należeć do dokładnie jednej grupy: jawnej albo watch. Overlap, brak dopasowań, zła ścieżka, niedozwolone pole lub niespójny manifest powodują błąd danych (kod 1). Pliki źródłowe v2 określa opis; domyślnego AL.PtyProbe nie ma.
+The specification has its own `schema` version. In a version 2 manifest, `spec` points to that specification and `watch` repeats its scope.
 
-Przykład w PowerShell 7 z bieżącego katalogu AL. Przed przygotowaniem sprawdź stan i zapamiętaj identyfikator z handoff. Należy zachować wynik zamiast zastępować oczekiwaną wersję po konflikcie.
+- Extension matching is case insensitive. By default, each rule selects immediate files only. Set `recursive` to `true` to include new subdirectories. Both modes skip `bin` and `obj` at every level.
+- At snapshot time, each watched directory must exist and contain at least one match. On resume, a deleted directory produces missing inputs. A new matching file produces `STALE` with an `added` difference.
+- The tool rejects linked directories and reparse points before entering them, including during resume. It rejects files with multiple hard links when opening them. Avoid watching trees that may change during the read.
+- The specification, `START.MD` and a nonempty UTF-8 brief are included automatically. The `include` array can be empty. Every input must belong to exactly one group, either an explicit entry or a watch rule.
+- Overlap, empty matches, invalid paths, unknown fields and inconsistent manifests cause a data error with exit code 1. Version 2 uses the declared scope, with no default `AL.PtyProbe` selection.
 
-```powershell
+### Generate and check a candidate
+
+Read the current version before preparing changes. Keep that value if a later publication conflicts. This example uses a historical scope. Use your own up-to-date specification and brief for a new publication.
+
+~~~powershell
 $before = rtk proxy dotnet $cli handoff . docs/handoffs
-if ($LASTEXITCODE) { throw 'Najpierw uzgodnij stan przekazania' }
+if ($LASTEXITCODE) { throw 'Reconcile the current handoff first' }
 $expected = ($before | ConvertFrom-Json).version
 $spec = 'docs/evidence/IT-0008C/handoff/interim.scope.json'
 $candidate = "candidate-$([guid]::NewGuid()).json"
 $lines = rtk proxy dotnet $cli snapshot . $spec
-if ($LASTEXITCODE) { throw 'snapshot' }
+if ($LASTEXITCODE) { throw 'Snapshot failed' }
 $lines | Set-Content -LiteralPath $candidate -Encoding utf8NoBOM
 rtk proxy dotnet $cli resume . $candidate
-if ($LASTEXITCODE) { throw 'resume' }
-```
+if ($LASTEXITCODE) { throw 'Candidate verification failed' }
+~~~
 
-Przykład sprawdza historyczny zakres. Do nowej publikacji użyj własnego aktualnego opisu i notatki. Przejrzyj listę inputs i watch pod kątem pominiętych zależności. Zapis wykonuje dopiero `rtk proxy dotnet $cli publish . docs/handoffs $candidate $expected`. Przy pierwszej publikacji bez wskaźnika argumentem oczekiwanej wersji jest none.
+Review `inputs` and `watch` for omitted dependencies. The `resume`, `publish` and `handoff` checks validate the specification hash, inputs and scope, including the recursive flags. A mismatch in flags, extensions or directories against the pinned specification causes a data error. Unselected extensions and files under `bin` or `obj` remain outside the scope. The author is responsible for scope completeness. The snapshot and recursive tests in the build section exercise these rules.
 
-Kontrola resume, publish oraz handoff sprawdza zgodność skrótu opisu, wskazanych wejść i zgodność zakresu z manifestem, w tym flagi `recursive`. Zmiana flagi, rozszerzeń lub katalogu względem przypiętego opisu daje błąd danych. Rozszerzenia, których nie wybrano, i pliki pod `bin`/`obj` pozostają poza zakresem. Mechanizm nie potwierdza, że autor wybrał właściwy zakres ani nie tworzy atomowej migawki całego drzewa. Testy: `rtk proxy python -X utf8 tools/SoftwareGraph/verify_snapshot.py $cli -v` i `rtk proxy python -X utf8 tools/SoftwareGraph/verify_recursive.py $cli -v`.
+## Review and publish
 
-## Przegląd przed zapisem
+Preview compares the candidate with the pinned predecessor. It creates neither a store nor a lock file and does not reserve a version.
 
-Dla kandydata z poprzedniego przykładu wykonaj odczyt przed publikacją. Preview nie tworzy magazynu ani pliku blokady. Zakres odniesienia to przypięty poprzednik. Podgląd nie rezerwuje wersji.
-
-```powershell
+~~~powershell
 $review = rtk proxy dotnet $cli preview . docs/handoffs $candidate $expected
-if ($LASTEXITCODE) { throw 'preview' }
+if ($LASTEXITCODE) { throw 'Preview failed' }
 $preview = $review | ConvertFrom-Json
 $preview.delta | ConvertTo-Json -Depth 6
-```
+~~~
 
-Wynik zawiera przewidywaną wersję i skrót bajtów kandydata. Sprawdź zmianę zadania, reguł wyboru, ścieżek i liczbę niezmienionych wejść. Pole removedFromScope oznacza wycofanie pliku z zestawu dowodów. Nie przesądza o jego istnieniu na dysku. Zmiana nazwy daje usunięcie i dodanie. watchChanged sygnalizuje zmianę schematu lub wyboru katalogów i rozszerzeń, bez rozróżniania kolejności reguł.
+Review the task, selection rules, changed paths and unchanged input count. A path in `removedFromScope` has left the evidence set and may still exist on disk. A rename appears as a removal and an addition. The `watchChanged` flag reports changes to the schema, directories or extensions, ignoring rule order. See the [sample preview](https://github.com/clickbytes/AL/blob/main/docs/evidence/IT-0008C/handoff/revision.preview.json).
 
-Po przeglądzie dołącz skrót jako ostatni argument `rtk proxy dotnet $cli publish . docs/handoffs $candidate $expected $preview.manifestSha256`. Dodatkowy argument chroni przed podmianą pliku od chwili odczytu. Kod 4 i CANDIDATE_CHANGED oznaczają rozbieżność bajtów manifestu, CONFLICT oznacza inną bieżącą wersję. W obu sytuacjach powtórz przegląd. Zmiana samych wejść podlega ponownemu sprawdzeniu przy publikacji. [Przykładowy wynik](../../docs/evidence/IT-0008C/handoff/revision.preview.json).
+After review, pin the exact candidate bytes during publication.
+
+~~~powershell
+rtk proxy dotnet $cli publish . docs/handoffs $candidate $expected $preview.manifestSha256
+~~~
+
+The shorter form `rtk proxy dotnet $cli publish . docs/handoffs $candidate $expected` omits the candidate hash check. With the hash supplied, changed manifest bytes produce exit code 4 and `CANDIDATE_CHANGED`. A changed current version produces `CONFLICT`. Repeat the review in either case. Publication also rechecks the input files.
